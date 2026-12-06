@@ -128,6 +128,13 @@ FEEDS = {
     "tor-exits": {
         "name": "Tor exit nodes (policy, not malicious as such)", "format": "plain", "default": False,
         "url": "https://check.torproject.org/torbulkexitlist"},
+    "bruteforceblocker": {
+        "name": "BruteForceBlocker SSH attackers (mostly inbound)", "format": "plain", "default": False,
+        "url": "http://danger.rulez.sk/projects/bruteforceblocker/blist.php"},
+    "dataplane-ssh": {
+        "name": "DataPlane.org SSH password-auth attackers (mostly inbound)", "format": "dataplane",
+        "default": False,
+        "url": "https://dataplane.org/sshpwauth.txt"},
     "sslbl": {
         "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
         "format": "plain", "default": False,
@@ -174,6 +181,28 @@ DOMAIN_FEEDS = {
         "name": "Phishing.Database active phishing domains (~390k, more false positives)",
         "format": "domains", "default": False, "min_hours": 5.5,
         "url": "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt"},
+    "stalkerware": {
+        "name": "Stalkerware indicators (Echap)", "format": "domains", "default": True,
+        "url": "https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/generated/hosts"},
+    "phishing-filter": {
+        "name": "malware-filter phishing domains (PhishTank, OpenPhish, PhishStats)", "format": "hosts",
+        "default": True, "min_hours": 5.5,
+        "url": "https://malware-filter.gitlab.io/malware-filter/phishing-filter-hosts.txt"},
+    "scam-blocklist": {
+        "name": "durablenapkin scam blocklist (fake shops, scams)", "format": "hosts", "default": True,
+        "url": "https://raw.githubusercontent.com/durablenapkin/scamblocklist/master/hosts.txt"},
+    "nocoin": {
+        "name": "NoCoin cryptojacking / browser mining domains", "format": "hosts", "default": True,
+        "url": "https://raw.githubusercontent.com/hoshsadiq/adblock-nocoin-list/master/hosts.txt"},
+    "phishunt": {
+        "name": "Phishunt.io phishing sites", "format": "urls", "default": True,
+        "url": "https://phishunt.io/feed.txt"},
+    "shadowwhisperer-malware": {
+        "name": "ShadowWhisperer malware domains (~30k)", "format": "domains", "default": False,
+        "url": "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/Lists/Malware"},
+    "dandelion-antimalware": {
+        "name": "Dandelion Sprout Anti-Malware List (~12k)", "format": "hosts", "default": False,
+        "url": "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt"},
 }
 
 # Never block these domains or anything below them (core services).
@@ -401,6 +430,14 @@ def parse_plain(data):
         yield to_net(re.split(r"[\s;,]", line, maxsplit=1)[0])
 
 
+def parse_dataplane(data):
+    """DataPlane.org: 'ASN | AS name | IP | last seen | category'."""
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.startswith("#") or line.count("|") < 2:
+            continue
+        yield to_net(line.split("|")[2])
+
+
 def parse_dshield(data):
     for line in data.decode("utf-8", "replace").splitlines():
         if not line or line[0] == "#" or line.startswith("Start"):
@@ -445,7 +482,7 @@ def parse_otx(data):
                 yield to_net(ind.get("indicator"))
 
 
-PARSERS = {"plain": parse_plain, "dshield": parse_dshield, "threatfox": parse_threatfox,
+PARSERS = {"plain": parse_plain, "dshield": parse_dshield, "dataplane": parse_dataplane, "threatfox": parse_threatfox,
            "urlhaus": parse_urlhaus, "otx": parse_otx}
 
 

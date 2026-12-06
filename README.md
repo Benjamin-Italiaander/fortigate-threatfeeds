@@ -39,6 +39,8 @@ over HTTP or HTTPS.
 | [Botvrij.eu](https://www.botvrij.eu/) | malicious destination IPs from MISP | on | – |
 | [Threatview.io](https://threatview.io/) | high-confidence malicious IPs | off | – |
 | [Tor exit nodes](https://check.torproject.org/torbulkexitlist) | policy choice: block traffic to/from Tor exits | off | – |
+| [BruteForceBlocker](https://danger.rulez.sk/index.php/bruteforceblocker/) | SSH brute-force attackers (mostly inbound) | off | – |
+| [DataPlane.org](https://dataplane.org/) SSH | SSH password-auth attackers, last 7 days (mostly inbound) | off | – |
 | [abuse.ch SSLBL](https://sslbl.abuse.ch/) | malicious TLS infrastructure: **retired, currently empty** | off | – |
 
 A feed whose key is not set is skipped automatically. Notes:
@@ -266,6 +268,13 @@ FortiGate **DNS filter**:
 | [C2IntelFeeds](https://github.com/drb-ra/C2IntelFeeds) domains | C2 domains, last 30 days, abused platforms filtered | on |
 | [CERT Polska](https://cert.pl/en/warning-list/) | phishing and scam domains (~130k, mostly already in Phishing Army) | off |
 | [Phishing.Database](https://github.com/mitchellkrogza/Phishing.Database) | active phishing domains (~390k, more false positives) | off |
+| [Stalkerware indicators](https://github.com/AssoEchap/stalkerware-indicators) | stalkerware / spyware apps phoning home | on |
+| [malware-filter phishing](https://gitlab.com/malware-filter/phishing-filter) | phishing domains from PhishTank, OpenPhish and PhishStats (~16k) | on |
+| [Scam Blocklist](https://github.com/durablenapkin/scamblocklist) | fake shops and scam sites | on |
+| [NoCoin](https://github.com/hoshsadiq/adblock-nocoin-list) | cryptojacking / browser mining | on |
+| [Phishunt.io](https://phishunt.io/) | fresh phishing sites | on |
+| [ShadowWhisperer Malware](https://github.com/ShadowWhisperer/BlockLists) | malware domains (~30k) | off |
+| [Dandelion Sprout Anti-Malware](https://github.com/DandelionSprout/adfilt) | malware and scam domains (~12k) | off |
 
 **Safety:**
 * Core services are never listed: GitHub, Google, Microsoft, Apple,
