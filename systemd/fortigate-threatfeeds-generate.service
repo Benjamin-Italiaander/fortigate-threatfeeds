@@ -1,0 +1,34 @@
+[Unit]
+Description=Generate FortiGate threat-feed block list (Spamhaus DROP, ThreatFox, Feodo, ET, DShield, CINS)
+Documentation=https://github.com/Benjamin-Italiaander/fortigate-threatfeeds
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=fgtfeeds
+Group=fgtfeeds
+ExecStart=/usr/local/bin/fortigate-threatfeeds generate
+StateDirectory=fortigate-threatfeeds
+ReadWritePaths=@READWRITE_PATHS@
+Nice=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0022
+CapabilityBoundingSet=

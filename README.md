@@ -1,0 +1,257 @@
+# fortigate-threatfeeds
+
+Merge public IP threat lists into **one FortiGate External Block List** (Threat
+Feed) file, keep it up to date automatically, and serve it to your FortiGate
+over HTTP or HTTPS.
+
+```
+ systemd timer (every 2 h)                       FortiGate
+        │                                            │  polls every N minutes
+        ▼                                            ▼
+ fortigate-threatfeeds generate  ──►  blocklist.txt ◄── fortigate-threatfeeds serve
+   download · clean · merge · aggregate                (HTTP/HTTPS, IP allow-list,
+                                                        basic auth)
+```
+
+## Sources
+
+| Feed | What it lists | Default |
+|---|---|---|
+| [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) (IPv4 + IPv6) | hijacked / criminal netblocks | on |
+| [abuse.ch ThreatFox](https://threatfox.abuse.ch/) | malware C2 / payload IPs (needs free [Auth-Key](https://auth.abuse.ch/)) | on |
+| [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/) | botnet C2 servers | on |
+| [Emerging Threats compromised](https://rules.emergingthreats.net/blockrules/) | known compromised hosts | on |
+| [DShield](https://feeds.dshield.org/block.txt) | top 20 attacking /24 networks | on |
+| [CINS Army](https://cinsscore.com/) | poor-reputation IPs (scanners, attackers) | on |
+| [blocklist.de](https://www.blocklist.de/) | IPs attacking SSH/mail/web services | off |
+| [IPsum level 3](https://github.com/stamparm/ipsum) | IPs found on 3+ blacklists | off |
+
+You can add your own feeds too (see [Configuration](#configuration)).
+
+## What you get
+
+Served from `/var/lib/fortigate-threatfeeds/www/`:
+
+| File | Content |
+|---|---|
+| `blocklist.txt` | **all enabled feeds merged**, IPv4 + IPv6, one entry per line |
+| `blocklist-ipv4.txt`, `blocklist-ipv6.txt` | the same, split by address family |
+| `blocklist-partN.txt` | only if the list exceeds `max_entries` (see [Limits](#fortigate-limits)) |
+| `feeds/<feed>.txt` | each source on its own, if you want separate FortiGate connectors per source |
+| `status.json` | when it was generated, entry counts, per-feed status |
+
+How the list is built:
+* Entries are plain IPs (`1.2.3.4`) or CIDR ranges (`1.2.3.0/24`). There are
+  no comments in the files, so any FortiOS version can parse them.
+* Duplicates and overlapping ranges are merged (`collapse_addresses`), so the
+  list stays as short as possible.
+* Private, loopback, link-local, multicast and reserved addresses are always
+  removed, and so is anything in your `exclude` list. A feed can never block
+  your LAN.
+* If a source fails, its last good copy is used, so the list never suddenly
+  shrinks.
+* Each source's download limits are respected:
+  * ThreatFox allows each export to be downloaded only about 4 times a day,
+    so the **full** export is fetched once a day and the **recent** export
+    merged in every 6 hours.
+  * Other feeds are fetched at most once an hour.
+
+## Install
+
+Requirements: a Linux server with systemd and Python 3.8+, reachable by the
+FortiGate. Nothing else; it uses only the Python standard library.
+
+```bash
+git clone https://github.com/Benjamin-Italiaander/fortigate-threatfeeds.git
+cd fortigate-threatfeeds
+echo 'YOUR-ABUSECH-KEY' > ~/abusech.key && chmod 600 ~/abusech.key
+
+sudo ./install.sh --key-file ~/abusech.key \
+                  --allow 192.0.2.1 \
+                  --auth --self-signed --port 8443
+rm ~/abusech.key
+```
+
+* `--allow` takes the IP of your FortiGate as the server sees it. Only that
+  address may download the list. Repeat the option for HA pairs or several
+  FortiGates.
+* `--auth` generates a random HTTP basic-auth password.
+* `--self-signed` creates a TLS certificate so the list is served over HTTPS.
+
+At the end the installer prints the URL, the credentials and a ready-to-paste
+FortiGate CLI block. Open the port, `8443/tcp` in this example, in the
+server's firewall.
+
+> If git is too old to clone this repository (it may use the SHA-256 object
+> format), use the tarball instead:
+> `curl -fsSL https://github.com/Benjamin-Italiaander/fortigate-threatfeeds/archive/refs/heads/main.tar.gz | tar xz`
+
+### Installer options
+
+| Option | Meaning |
+|---|---|
+| `--key-file FILE` / `--key KEY` | abuse.ch Auth-Key (or env `ABUSECH_AUTH_KEY`) |
+| `--enable FEED` / `--disable FEED` | toggle feeds, e.g. `--enable blocklist-de` |
+| `--port PORT`, `--bind ADDR` | listen port (default 8080) and address (default `0.0.0.0`; `::` = IPv4+IPv6) |
+| `--allow IP/CIDR` | clients allowed to download (repeatable). **Recommended.** |
+| `--auth` | require basic auth; generates a new random password each time you pass it |
+| `--self-signed` | create and use a self-signed certificate (HTTPS) |
+| `--tls-cert FILE --tls-key FILE` | use your own certificate (readable by user `fgtfeeds`) |
+| `--no-serve` | don't run the built-in server; publish `--output-dir` with nginx/Apache instead |
+| `--output-dir DIR` | where the files are written |
+| `--no-generate` | don't build the list now; the timer will |
+
+Re-running the installer keeps your config, key and password. Upgrading is:
+
+```bash
+git pull && sudo ./install.sh
+```
+
+## FortiGate configuration
+
+### 1. Add the threat feed
+
+GUI: **Security Fabric → External Connectors → Create New → Threat Feeds → IP
+Address**. Enter the URI, the HTTP basic authentication username and password,
+and a refresh rate (for example 60 minutes).
+
+CLI:
+
+```
+config system external-resource
+    edit "threatfeeds-ip"
+        set type address
+        set resource "https://198.51.100.10:8443/blocklist.txt"
+        set username "fortigate"
+        set password "<password printed by install.sh>"
+        set refresh-rate 60
+    next
+end
+```
+
+With a self-signed certificate, FortiOS 7.x may need
+`set server-identity-check none` in the same `edit` block (or import the
+certificate). Check with
+`diagnose sys external-resource list threatfeeds-ip` (or the connector's
+**View Entries** in the GUI) that the entries were loaded.
+
+### 2. Use it in policies
+
+Put deny policies **at the top** of the policy list:
+
+```
+config firewall policy
+    edit 0
+        set name "block-threatfeeds-out"
+        set srcintf "lan"
+        set dstintf "wan1"
+        set srcaddr "all"
+        set dstaddr "threatfeeds-ip"
+        set action deny
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+    edit 0
+        set name "block-threatfeeds-in"
+        set srcintf "wan1"
+        set dstintf "lan"
+        set srcaddr "threatfeeds-ip"
+        set dstaddr "all"
+        set action deny
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+end
+```
+
+Adjust interface names, and use your VIPs as `dstaddr` for inbound traffic.
+`edit 0` creates a new policy; move the new policies to the top afterwards
+(`move <id> before <first-id>`). To protect the FortiGate's own interfaces too,
+use the feed as the source in a **local-in policy**.
+
+For IPv6 policies you can create a second connector that points at
+`blocklist-ipv6.txt` if your FortiOS version wants separate IPv4/IPv6 objects.
+
+### FortiGate limits
+
+FortiOS limits how many entries one external IP list may have, and how many
+entries all lists together may have. The exact numbers depend on model and
+firmware; check the FortiOS documentation for yours. `max_entries` (default
+131072) is the per-file limit this tool assumes:
+* If the merged list is larger, it also writes `blocklist-part1.txt`,
+  `blocklist-part2.txt` and so on. Add each part as its own connector and put
+  them in an address group.
+* `fortigate-threatfeeds status` shows whether that happened.
+
+With the default feeds the list is about 30,000–60,000 entries.
+
+## Usage
+
+```bash
+fortigate-threatfeeds status                  # last run, entry counts, per-feed status, URL
+sudo -u fgtfeeds fortigate-threatfeeds generate   # rebuild now (or: systemctl start fortigate-threatfeeds-generate)
+fortigate-threatfeeds check 1.2.3.4           # which feed lists this IP? (exit 3 = listed)
+journalctl -u fortigate-threatfeeds-generate  # generation log
+journalctl -u fortigate-threatfeeds-serve     # who downloaded the list
+```
+
+`status` and `check` read the config, so run them as root or with
+`sudo -u fgtfeeds`.
+
+## Configuration
+
+`/etc/fortigate-threatfeeds/config.json` (mode 640, `root:fgtfeeds`):
+
+```json
+{
+  "abusech_auth_key": "",
+  "feeds": { "spamhaus-drop": true, "threatfox": true, "blocklist-de": false, "...": "..." },
+  "custom_feeds": [
+    {"id": "company", "name": "Company blocklist",
+     "url": "https://intranet.example/blocklist.txt", "format": "plain"}
+  ],
+  "exclude": ["203.0.113.0/24", "198.51.100.7"],
+  "output_dir": "/var/lib/fortigate-threatfeeds/www",
+  "cache_dir": "/var/lib/fortigate-threatfeeds/cache",
+  "max_entries": 131072,
+  "per_feed_files": true,
+  "serve": {
+    "bind": "0.0.0.0", "port": 8443,
+    "allowed_clients": ["192.0.2.1"],
+    "basic_auth_user": "fortigate", "basic_auth_password": "…",
+    "tls_cert": "/etc/fortigate-threatfeeds/tls/cert.pem",
+    "tls_key": "/etc/fortigate-threatfeeds/tls/key.pem"
+  }
+}
+```
+
+* `custom_feeds[].format`: `plain` (one IP/CIDR per line, `#`/`;` comments),
+  `dshield` or `threatfox`.
+* `exclude`: never block these, for example your own public IPs, partners or
+  CDNs that cause false positives. Overlapping feed entries are dropped.
+* After editing, run `sudo systemctl restart fortigate-threatfeeds-serve` and
+  `sudo systemctl start fortigate-threatfeeds-generate`.
+
+## Security
+
+* Both services run as the unprivileged user `fgtfeeds` with systemd
+  sandboxing. The server can only read files in `output_dir`, and only `.txt`
+  and `.json` names; path traversal is rejected.
+* Restrict downloads with `allowed_clients`, and use basic auth over HTTPS so
+  the password isn't sent in clear text.
+* The abuse.ch key and the basic-auth password live only in the config file.
+  They are never committed or logged.
+
+## Uninstall
+
+```bash
+sudo ./uninstall.sh          # keeps config + generated lists
+sudo ./uninstall.sh --purge  # removes everything, including the fgtfeeds user
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). Respect each feed's terms of use: DShield is
+CC BY-NC-SA, and blocklist.de and IPsum have their own terms.

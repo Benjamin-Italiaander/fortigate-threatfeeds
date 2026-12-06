@@ -1,0 +1,12 @@
+[Unit]
+Description=Regenerate the FortiGate threat-feed block list every 2 hours
+Documentation=https://github.com/Benjamin-Italiaander/fortigate-threatfeeds
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2h
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
