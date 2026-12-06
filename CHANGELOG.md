@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 — 2026-12-06
+
+### Added
+- **Popular-domain safety net**: the exact top 1,000 domains of the Tranco
+  ranking are never blocked (`popular_protect`, `POPULAR_PROTECT`, 0 = off), refreshed
+  weekly. Subdomains are not protected, so phishing on popular hosting
+  platforms stays blocked. Each run logs the listed domains it kept reachable.
+- `vk.com` and `vkontakte.ru` added to the protected core services
+  (Phishing Army listed `vkontakte.ru`).
+
 ## 1.1.0 — 2026-12-06
 
 ### Added

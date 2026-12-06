@@ -35,7 +35,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CONFIG = os.environ.get("FGTF_CONFIG", "/etc/fortigate-threatfeeds/config.json")
 
 FEEDS = {
@@ -215,7 +215,7 @@ PROTECT_TREE = (
     "fortinet.com", "fortinet.net", "fortiguard.com", "ubuntu.com", "canonical.com",
     "launchpad.net", "snapcraft.io", "debian.org", "python.org", "pypi.org", "flathub.org",
     "dropbox.com", "discord.com", "wikipedia.org", "mozilla.org", "anthropic.com",
-    "abuse.ch", "spamhaus.org",
+    "abuse.ch", "spamhaus.org", "vk.com", "vkontakte.ru",
 )
 # User-content platforms: the platform itself stays reachable, but a single
 # malicious tenant (evil.pages.dev, phish.github.io, ...) may be blocked.
@@ -251,6 +251,7 @@ DEFAULT_CONFIG = {
     "max_entries": 131072,
     "per_feed_files": True,
     "stale_hours": 48,
+    "popular_protect": 1000,
     "serve": {
         "bind": "0.0.0.0",
         "port": 8080,
@@ -371,6 +372,8 @@ def apply_env(cfg):
         cfg["max_entries"] = int(env("MAX_ENTRIES"))
     if env("STALE_HOURS"):
         cfg["stale_hours"] = float(env("STALE_HOURS"))
+    if env("POPULAR_PROTECT"):
+        cfg["popular_protect"] = int(env("POPULAR_PROTECT"))
     s = cfg["serve"]
     if env_list("ALLOWED_CLIENTS"):
         s["allowed_clients"] = env_list("ALLOWED_CLIENTS")
@@ -838,7 +841,74 @@ DOMAIN_PARSERS = {"hosts": parse_hosts_domains, "domains": parse_hosts_domains,
                   "urls": parse_url_domains, "csv": parse_csv_domains}
 
 
+# --------------------------------------------------------------------------- popular domains
+# Safety net against feed mistakes: the exact top-N domains of the Tranco
+# ranking (https://tranco-list.eu/) are never blocked. Only the exact name
+# (and www.) - subdomains are not protected, so phishing on popular hosting
+# platforms (evil.weebly.com) stays blocked. Kept small on purpose: popular is
+# not the same as safe (botnet C2 domains rank high on query volume).
+POPULAR = frozenset()
+POPULAR_MAX_AGE_H = 168
+
+
+def load_popular(cfg, download=True):
+    """Fill POPULAR from the cache, refreshing it weekly. Never fails hard."""
+    global POPULAR
+    n = int(cfg.get("popular_protect") or 0)
+    if n <= 0:
+        POPULAR = frozenset()
+        return POPULAR
+    path = os.path.join(cfg["cache_dir"], "popular-domains.txt")
+    stamp, have, cached = None, 0, []
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+        head = lines[0].split() if lines and lines[0].startswith("# ") else []
+        stamp, have = (head[1], int(head[2].split("=")[1])) if len(head) >= 3 else (None, 0)
+        cached = [l for l in lines[1:] if l]
+    except (OSError, ValueError, IndexError):
+        pass
+    if download and (have != n or age_hours(stamp) >= POPULAR_MAX_AGE_H):
+        try:
+            list_id = fetch("https://tranco-list.eu/top-1m-id").decode().strip()
+            if not re.fullmatch(r"[A-Z0-9]{3,10}", list_id):
+                raise ValueError(f"unexpected list id {list_id[:20]!r}")
+            data = fetch(f"https://tranco-list.eu/download/{list_id}/{n}").decode("utf-8", "replace")
+            doms = [norm_domain(l.split(",", 1)[1]) for l in data.splitlines() if "," in l]
+            doms = [d for d in doms if d]
+            if len(doms) < n * 0.9:
+                raise ValueError(f"only {len(doms)} of {n} domains")
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w") as f:
+                f.write(f"# {now} n={n} tranco={list_id}\n" + "\n".join(doms) + "\n")
+            os.replace(path + ".tmp", path)
+            cached = doms
+        except Exception as e:
+            log(f"[warn] popular domains (Tranco top {n}): download failed ({e})"
+                + ("; using the cached copy" if cached else "; safety net off this run"))
+    POPULAR = frozenset(cached[:n])
+    return POPULAR
+
+
+def is_popular(d):
+    return d in POPULAR or (d.startswith("www.") and d[4:] in POPULAR)
+
+
+def report_popular(listed):
+    """Log which listed domains were kept reachable only because they are popular."""
+    hits = sorted(d for d in listed if is_popular(d))
+    if hits:
+        log(f"[popular] {len(hits)} listed domain(s) not blocked (exact Tranco top "
+            f"{len(POPULAR)}): {', '.join(hits[:15])}{' ...' if len(hits) > 15 else ''}")
+
+
 def domain_protected(d, user_excludes=()):
+    return is_popular(d) or static_protected(d, user_excludes)
+
+
+def static_protected(d, user_excludes=()):
+    """Fixed protection lists and the user's exclude_domains."""
     if d in PROTECT_EXACT:
         return True
     if any(d.endswith("." + t) for t in TENANT_SUFFIXES) and not any(
@@ -897,7 +967,8 @@ def generate_domains(cfg, now, force):
     """Build domainlist.txt. Returns the status section (with a _failures count)."""
     out = cfg["output_dir"]
     user_ex = [d for d in (norm_domain(x) for x in cfg.get("exclude_domains", [])) if d]
-    per_feed, report, failures = {}, {}, 0
+    load_popular(cfg)
+    per_feed, report, failures, seen = {}, {}, 0, set()
     for key, feed in DOMAIN_FEEDS.items():
         if not cfg.get("domain_feeds", {}).get(key):
             continue
@@ -919,6 +990,7 @@ def generate_domains(cfg, now, force):
                 continue
             log(f"[{'wait' if waiting else 'fail'}] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
             status = f"{'waiting' if waiting else 'failed'}, using cache: {msg}"
+        seen.update(d for d in domains if is_popular(d) and not static_protected(d, user_ex))
         good = {d for d in domains if not domain_protected(d, user_ex)}
         per_feed[key] = good
         report[key] = {"status": status, "fetched": fetched, "entries": len(good),
@@ -927,6 +999,7 @@ def generate_domains(cfg, now, force):
         if not status.startswith(("failed", "waiting")):
             log(f"[{status}] {key}: {len(good)} domains ({len(domains) - len(good)} protected/excluded dropped)")
 
+    report_popular(seen)
     if not per_feed:
         return {"entries": 0, "feeds": report, "_failures": failures}
 
@@ -1034,7 +1107,10 @@ def check_domain(cfg, text):
         found = [c for c in candidates if doms and c in doms]
         if found:
             hits.append(f"{key} ({found[0]})")
-    if domain_protected(d, user_ex):
+    load_popular(cfg, download=False)
+    if is_popular(d):
+        log(f"{d}: protected (Tranco top {len(POPULAR)} popular domain) - never in the domain list")
+    elif domain_protected(d, user_ex):
         log(f"{d}: protected (core service or exclude_domains) - never in the domain list")
     log(f"{d}: " + ("listed by " + ", ".join(hits) if hits else "not on any cached domain feed"))
     return 3 if hits and not domain_protected(d, user_ex) else 0

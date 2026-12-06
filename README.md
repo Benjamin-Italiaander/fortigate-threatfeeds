@@ -161,7 +161,7 @@ server's firewall.
 
 > If git is too old to clone this repository (it may use the SHA-256 object
 > format), use the tarball instead:
-> `curl -fsSL https://github.com/Benjamin-Italiaander/fortigate-threatfeeds/archive/refs/tags/v1.1.0.tar.gz | tar xz`
+> `curl -fsSL https://github.com/Benjamin-Italiaander/fortigate-threatfeeds/archive/refs/tags/v1.2.0.tar.gz | tar xz`
 > (a fixed release, see CHANGELOG.md; `.../refs/heads/main.tar.gz` for the latest code).
 
 ### Installer options
@@ -285,6 +285,14 @@ FortiGate **DNS filter**:
   themselves, but a single malicious site on them (`evil.pages.dev`) *is*
   blocked.
 * Add your own exceptions with `EXCLUDE_DOMAINS` / `exclude_domains`.
+* **Popular-domain safety net.** The exact top 1,000 domains of the
+  [Tranco ranking](https://tranco-list.eu/) are never blocked, in case a feed
+  lists one by mistake (`POPULAR_PROTECT` / `popular_protect`, 0 = off; refreshed weekly). Only
+  the exact name and `www.` are protected: `evil.weebly.com` stays blocked.
+  Every run logs which listed domains it kept reachable (`[popular] …`).
+  Keep the number small: popular is not the same as safe. The top 10,000
+  includes botnet C2 domains, crypto miners and stalkerware, which rank high
+  because infected devices query them constantly.
 * `check` shows whether a domain is listed and by which feed:
   `fortigate-threatfeeds check evil.example`.
 
@@ -377,6 +385,7 @@ journalctl -u fortigate-threatfeeds-serve     # who downloaded the list
   "cache_dir": "/var/lib/fortigate-threatfeeds/cache",
   "max_entries": 131072,
   "stale_hours": 48,
+  "popular_protect": 1000,
   "per_feed_files": true,
   "serve": {
     "bind": "0.0.0.0", "port": 8443,
