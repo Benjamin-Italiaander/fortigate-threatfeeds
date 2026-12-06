@@ -69,7 +69,7 @@ FEEDS = {
         "name": "blocklist.de attackers (all services)", "format": "plain", "default": False,
         "url": "https://lists.blocklist.de/lists/all.txt"},
     "ipsum-3": {
-        "name": "IPsum level 3 (on 3+ blacklists)", "format": "plain", "default": False,
+        "name": "IPsum level 3 (on 3+ blacklists)", "format": "plain", "default": True,
         "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt"},
     "urlhaus": {
         # Only URLs whose host is a literal IP are used: domain names (e.g. GitHub,
@@ -113,6 +113,21 @@ FEEDS = {
     "hagezi-tif-ips": {
         "name": "Hagezi Threat Intelligence Feeds - IPs", "format": "plain", "default": True,
         "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt"},
+    "binarydefense": {
+        "name": "Binary Defense Artillery ban list", "format": "plain", "default": True,
+        "url": "https://www.binarydefense.com/banlist.txt"},
+    "c2intel-ips": {
+        "name": "C2IntelFeeds C2 server IPs (last 30 days)", "format": "plain", "default": True,
+        "url": "https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/IPC2s-30day.csv"},
+    "botvrij-ips": {
+        "name": "Botvrij.eu malicious destination IPs", "format": "plain", "default": True,
+        "url": "https://www.botvrij.eu/data/ioclist.ip-dst.raw"},
+    "threatview-ips": {
+        "name": "Threatview.io high-confidence IPs", "format": "plain", "default": False,
+        "url": "https://threatview.io/Downloads/IP-High-Confidence-Feed.txt"},
+    "tor-exits": {
+        "name": "Tor exit nodes (policy, not malicious as such)", "format": "plain", "default": False,
+        "url": "https://check.torproject.org/torbulkexitlist"},
     "sslbl": {
         "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
         "format": "plain", "default": False,
@@ -147,6 +162,18 @@ DOMAIN_FEEDS = {
         "name": "Phishing Army blocklist (~150k)", "format": "domains", "default": True,
         "min_hours": 5.5,
         "url": "https://phishing.army/download/phishing_army_blocklist.txt"},
+    "c2intel-domains": {
+        "name": "C2IntelFeeds C2 domains (last 30 days, abused platforms filtered)", "format": "csv",
+        "default": True,
+        "url": "https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/domainC2s-30day-filter-abused.csv"},
+    "certpl": {
+        "name": "CERT Polska phishing/scam domains (~130k, largely in Phishing Army)", "format": "domains",
+        "default": False, "min_hours": 5.5,
+        "url": "https://hole.cert.pl/domains/v2/domains.txt"},
+    "phishing-database": {
+        "name": "Phishing.Database active phishing domains (~390k, more false positives)",
+        "format": "domains", "default": False, "min_hours": 5.5,
+        "url": "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt"},
 }
 
 # Never block these domains or anything below them (core services).
@@ -675,8 +702,16 @@ def parse_url_domains(data):
                 continue
 
 
+def parse_csv_domains(data):
+    """CSV with the domain in the first column (C2IntelFeeds)."""
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            yield norm_domain(line.split(",", 1)[0])
+
+
 DOMAIN_PARSERS = {"hosts": parse_hosts_domains, "domains": parse_hosts_domains,
-                  "urls": parse_url_domains}
+                  "urls": parse_url_domains, "csv": parse_csv_domains}
 
 
 def domain_protected(d, user_excludes=()):
