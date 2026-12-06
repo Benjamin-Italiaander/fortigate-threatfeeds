@@ -56,7 +56,47 @@ How the list is built:
     merged in every 6 hours.
   * Other feeds are fetched at most once an hour.
 
-## Install
+## Run with Docker (easiest)
+
+```bash
+git clone https://github.com/Benjamin-Italiaander/fortigate-threatfeeds.git
+cd fortigate-threatfeeds
+cp .env.example .env        # set ABUSECH_AUTH_KEY, ALLOWED_CLIENTS, PUID/PGID, ...
+docker compose up -d
+```
+
+That's it. The container:
+* serves the list immediately on **`http://<host>:8080/blocklist.txt`**
+  (`HTTP_PORT` in `.env`);
+* rebuilds it every **6 hours** (`REFRESH_HOURS`);
+* writes everything to folders next to `compose.yaml`, on the host:
+
+| Host folder | Content |
+|---|---|
+| `./output/` | `blocklist.txt`, `blocklist-ipv4.txt`, `blocklist-ipv6.txt`, `feeds/*.txt`, `status.json` |
+| `./logs/` | `fortigate-threatfeeds.log`: every generation and every download by the FortiGate, timestamped, rotated at 10 MB × 5 |
+| `./cache/` | downloaded feeds, so a restart doesn't use up the ThreatFox quota and failed sources fall back to the last good copy |
+
+```bash
+tail -f logs/fortigate-threatfeeds.log   # or: docker compose logs -f
+cat output/status.json                   # last run, counts, per-feed status
+docker compose restart                   # apply .env changes (or: docker compose up -d)
+git pull && docker compose up -d --build # upgrade
+```
+
+Notes:
+* **File ownership:** the container starts as root only to give `./output`,
+  `./logs` and `./cache` to `PUID:PGID` (default `1000:1000`; check yours
+  with `id -u` and `id -g`). After that it runs as that unprivileged user.
+* **`ALLOWED_CLIENTS`:** with Docker's default bridge network the container
+  sees the FortiGate's real IP. If the log shows every client as `172.x.x.x`,
+  your Docker setup hides it; allow that address or leave the setting empty.
+* **SELinux hosts** (RHEL, Fedora): add `:Z` to the three volume lines in
+  `compose.yaml`.
+* There's no HTTPS in the Docker setup. Put it behind your reverse proxy, or
+  keep it on an internal network with `ALLOWED_CLIENTS` and basic auth.
+
+## Install without Docker
 
 Requirements: a Linux server with systemd and Python 3.8+, reachable by the
 FortiGate. Nothing else; it uses only the Python standard library.

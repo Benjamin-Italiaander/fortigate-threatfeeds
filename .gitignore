@@ -3,3 +3,7 @@ config.json
 *.pem
 __pycache__/
 *.pyc
+.env
+output/
+logs/
+cache/

@@ -1,0 +1,38 @@
+# docker compose up -d
+#   -> http://<host>:8080/blocklist.txt   (list refreshed every 6 hours)
+#   -> ./output/  block list files on the host
+#   -> ./logs/    log file on the host
+#   -> ./cache/   downloaded feeds (keeps ThreatFox within its daily quota across restarts)
+# Settings: copy .env.example to .env and edit it.
+services:
+  fortigate-threatfeeds:
+    build: .
+    image: fortigate-threatfeeds:latest
+    container_name: fortigate-threatfeeds
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    environment:
+      FGTF_ABUSECH_AUTH_KEY: ${ABUSECH_AUTH_KEY:-}
+      FGTF_REFRESH_HOURS: ${REFRESH_HOURS:-6}
+      FGTF_FEEDS_ENABLE: ${FEEDS_ENABLE:-}
+      FGTF_FEEDS_DISABLE: ${FEEDS_DISABLE:-}
+      FGTF_EXCLUDE: ${EXCLUDE:-}
+      FGTF_ALLOWED_CLIENTS: ${ALLOWED_CLIENTS:-}
+      FGTF_BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
+      FGTF_BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
+      FGTF_MAX_ENTRIES: ${MAX_ENTRIES:-}
+      FGTF_LOG_MAX_MB: ${LOG_MAX_MB:-10}
+      FGTF_LOG_BACKUPS: ${LOG_BACKUPS:-5}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./output:/data/output
+      - ./logs:/data/logs
+      - ./cache:/data/cache
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
