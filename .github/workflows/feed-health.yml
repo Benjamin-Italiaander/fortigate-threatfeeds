@@ -1,0 +1,62 @@
+# Weekly check that every feed which needs no key still downloads and parses.
+# Feeds die, move or change format without notice; when one breaks, this job
+# opens an issue (or comments on the open one) so it gets fixed.
+name: Feed health
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"        # Mondays 06:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - fortigate-threatfeeds
+      - .github/workflows/feed-health.yml
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-feeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The tool is a single file; downloading it avoids a git checkout.
+      - name: Download the tool
+        run: curl -fsSL -o tool "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/fortigate-threatfeeds"
+
+      - name: Python syntax check
+        run: python3 -I -m py_compile tool
+
+      - name: Check every keyless feed
+        id: check
+        continue-on-error: true
+        env:
+          OSTF_LISTS_DIR: ${{ runner.temp }}/lists
+          OSTF_CONFIG: ${{ runner.temp }}/none.json
+          FGTF_CONFIG: ${{ runner.temp }}/none.json
+          FGTF_CACHE_DIR: ${{ runner.temp }}/cache
+          FGTF_OUTPUT_DIR: ${{ runner.temp }}/out
+        run: |
+          set -o pipefail
+          python3 -I tool check-feeds | tee report.txt
+
+      - name: Open or update an issue
+        if: steps.check.outcome == 'failure' && github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          { echo "The weekly feed check found broken feeds ([run]($run_url))."; echo
+            echo '```'; grep -E '^(FAIL|[0-9]+ of)' report.txt || cat report.txt; echo '```'; } > body.md
+          num=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search 'in:title "Feed health check failed"' --json number -q '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "Feed health check failed" --body-file body.md
+          fi
+
+      - name: Fail the run if a feed is broken
+        if: steps.check.outcome == 'failure'
+        run: exit 1

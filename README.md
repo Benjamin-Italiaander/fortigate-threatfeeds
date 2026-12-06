@@ -75,7 +75,7 @@ Served from `/var/lib/fortigate-threatfeeds/www/`:
 | `blocklist-ipv4.txt`, `blocklist-ipv6.txt` | the same, split by address family |
 | `blocklist-partN.txt` | only if the list exceeds `max_entries` (see [Limits](#fortigate-limits)) |
 | `feeds/<feed>.txt`, `feeds/domains-<feed>.txt` | each source on its own, if you want separate FortiGate connectors per source |
-| `status.json` | when it was generated, entry counts, per-feed status |
+| `status.json` | when it was generated, entry counts, per-feed status, `stale_feeds` (for monitoring) |
 
 How the list is built:
 * Entries are plain IPs (`1.2.3.4`) or CIDR ranges (`1.2.3.0/24`). There are
@@ -161,7 +161,8 @@ server's firewall.
 
 > If git is too old to clone this repository (it may use the SHA-256 object
 > format), use the tarball instead:
-> `curl -fsSL https://github.com/Benjamin-Italiaander/fortigate-threatfeeds/archive/refs/heads/main.tar.gz | tar xz`
+> `curl -fsSL https://github.com/Benjamin-Italiaander/fortigate-threatfeeds/archive/refs/tags/v1.1.0.tar.gz | tar xz`
+> (a fixed release, see CHANGELOG.md; `.../refs/heads/main.tar.gz` for the latest code).
 
 ### Installer options
 
@@ -344,7 +345,7 @@ With the default feeds the list is about 30,000–60,000 entries.
 ## Usage
 
 ```bash
-fortigate-threatfeeds status                  # last run, entry counts, per-feed status, URL
+fortigate-threatfeeds status                  # last run, entry counts, per-feed status (STALE), URL
 sudo -u fgtfeeds fortigate-threatfeeds generate   # rebuild now (or: systemctl start fortigate-threatfeeds-generate)
 fortigate-threatfeeds check 1.2.3.4           # which feed lists this IP? (exit 3 = listed)
 journalctl -u fortigate-threatfeeds-generate  # generation log
@@ -375,6 +376,7 @@ journalctl -u fortigate-threatfeeds-serve     # who downloaded the list
   "output_dir": "/var/lib/fortigate-threatfeeds/www",
   "cache_dir": "/var/lib/fortigate-threatfeeds/cache",
   "max_entries": 131072,
+  "stale_hours": 48,
   "per_feed_files": true,
   "serve": {
     "bind": "0.0.0.0", "port": 8443,
@@ -401,11 +403,32 @@ The tool therefore:
 * fetches the **full** export at most once every 24 hours;
 * merges the small **recent** export in between, at most every ~6 hours;
 * never retries ThreatFox downloads;
-* keeps the last good copy when a download is refused (HTTP 429).
+* keeps the last good copy when a download is refused (HTTP 429);
+* after a refusal, does not request that file again until the limit resets
+  (00:00 UTC for abuse.ch; for other sources the server's `Retry-After`, or
+  6 hours). This applies to every feed. The log shows `[wait]`, and it does
+  not count as a failure.
 
 The quota may apply per Auth-Key. If many machines share one key, they compete
 for the same 4 downloads a day. For more than about 3 machines, give each its
 own key (free at <https://auth.abuse.ch/>).
+
+## Keeping the feeds healthy
+
+Feeds die, move or change format without notice. Two things catch that:
+
+* **Stale warning.** If a feed has had no successful download for
+  `stale_hours` (default 48), every run logs `[STALE] <feed>: last successful
+  download … ago` and `status` marks the feed `STALE`. Usually the URL
+  changed or a key expired.
+* **Weekly check on GitHub.** `.github/workflows/feed-health.yml` runs
+  `fortigate-threatfeeds check-feeds` every Monday. It downloads every feed that
+  needs no key and opens an issue (or comments on the open one) when a feed is
+  broken. Run it yourself any time:
+
+  ```bash
+  fortigate-threatfeeds check-feeds     # exit code 1 = a feed is broken
+  ```
 
 ## Security
 

@@ -13,6 +13,7 @@ import argparse
 import base64
 import csv
 import hmac
+import hashlib
 import http.client
 import http.server
 import io
@@ -34,7 +35,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 CONFIG = os.environ.get("FGTF_CONFIG", "/etc/fortigate-threatfeeds/config.json")
 
 FEEDS = {
@@ -138,7 +139,7 @@ FEEDS = {
     "sslbl": {
         "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
         "format": "plain", "default": False,
-        "url": "https://sslbl.abuse.ch/blacklist/sslipblacklist.txt"},
+        "url": "https://sslbl.abuse.ch/blacklist/sslipblacklist.txt", "may_be_empty": True},
 }
 
 # Config values that are secrets: masked in logs and error messages.
@@ -249,6 +250,7 @@ DEFAULT_CONFIG = {
     "cache_dir": "/var/lib/fortigate-threatfeeds/cache",
     "max_entries": 131072,
     "per_feed_files": True,
+    "stale_hours": 48,
     "serve": {
         "bind": "0.0.0.0",
         "port": 8080,
@@ -367,6 +369,8 @@ def apply_env(cfg):
             cfg[key] = env(key.upper())
     if env("MAX_ENTRIES"):
         cfg["max_entries"] = int(env("MAX_ENTRIES"))
+    if env("STALE_HOURS"):
+        cfg["stale_hours"] = float(env("STALE_HOURS"))
     s = cfg["serve"]
     if env_list("ALLOWED_CLIENTS"):
         s["allowed_clients"] = env_list("ALLOWED_CLIENTS")
@@ -402,8 +406,67 @@ def to_net(token):
 
 # --------------------------------------------------------------------------- feeds
 
+_BACKOFF_DIR = None          # set from cache_dir by cmd_generate
+
+
+def BACKOFF_DIR():
+    return _BACKOFF_DIR or "/var/lib/fortigate-threatfeeds/cache"
+
+
+# Download-limit backoff: after HTTP 429 a URL is not requested again until
+# the limit has reset (abuse.ch: 00:00 UTC; otherwise Retry-After or 6 hours).
+# Failed attempts can count against a quota, so retrying every run only hurts.
+BACKOFF_ENABLED = True
+
+
+def _backoff_file(url):
+    return os.path.join(BACKOFF_DIR(), "backoff-" + hashlib.sha256(url.encode()).hexdigest()[:16])
+
+
+def backoff_until(url):
+    if not BACKOFF_ENABLED:
+        return None
+    try:
+        with open(_backoff_file(url)) as f:
+            until = datetime.strptime(f.read().strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (OSError, ValueError):
+        return None
+    return until if until > datetime.now(timezone.utc) else None
+
+
+def set_backoff(url, retry_after=None):
+    if not BACKOFF_ENABLED:
+        return None
+    now = datetime.now(timezone.utc)
+    try:
+        until = now + timedelta(seconds=min(int(retry_after), 86400))
+    except (TypeError, ValueError):
+        if (urllib.parse.urlsplit(url).hostname or "").endswith("abuse.ch"):
+            until = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        else:
+            until = now + timedelta(hours=6)
+    try:
+        os.makedirs(BACKOFF_DIR(), exist_ok=True)
+        with open(_backoff_file(url), "w") as f:
+            f.write(until.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+    except OSError:
+        pass
+    return until
+
+
+class DownloadLimitWait(RuntimeError):
+    """The source's download limit was reached earlier; waiting for the reset."""
+
+
+def check_backoff(url):
+    until = backoff_until(url)
+    if until:
+        raise DownloadLimitWait(f"download limit reached earlier; next try after {until:%Y-%m-%d %H:%M} UTC")
+
+
 def fetch(url, attempts=3, headers=None):
     """Download with retries (quota-limited feeds pass attempts=1)."""
+    check_backoff(url)
     req = urllib.request.Request(url, headers=dict(headers or {}, **{"User-Agent": f"fortigate-threatfeeds/{VERSION}"}))
     for attempt in range(1, attempts + 1):
         try:
@@ -415,6 +478,10 @@ def fetch(url, attempts=3, headers=None):
                     detail = e.read(500).decode("utf-8", "replace").strip()
                 except Exception:
                     detail = ""
+                if e.code == 429:
+                    until = set_backoff(url, e.headers.get("Retry-After"))
+                    if until:
+                        detail += f" (no new attempt before {until:%Y-%m-%d %H:%M} UTC)"
                 raise RuntimeError(f"HTTP {e.code} {detail}".strip()) from None
         except (OSError, http.client.IncompleteRead):
             if attempt == attempts:
@@ -606,6 +673,19 @@ def mask(cfg, text):
     return text
 
 
+def mark_stale(cfg, key, entry):
+    """Flag a feed whose last successful download is older than stale_hours:
+    it keeps failing (dead URL, changed format, expired key) and nobody noticed."""
+    limit = float(cfg.get("stale_hours") or 0)
+    age = age_hours(entry.get("fetched"))
+    if limit and entry.get("fetched") and age > limit:
+        entry["stale"] = True
+        log(f"[STALE] {key}: last successful download {age:.0f} h ago ({entry['fetched']}) - "
+            "check the feed URL / key")
+        return True
+    return False
+
+
 def fmt_net(n):
     return str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
 
@@ -614,6 +694,8 @@ def cmd_generate(args):
     cfg = load_config()
     os.makedirs(cfg["output_dir"], exist_ok=True)
     os.makedirs(cfg["cache_dir"], exist_ok=True)
+    global _BACKOFF_DIR
+    _BACKOFF_DIR = cfg["cache_dir"]
     excludes = [n for n in (to_net(e) for e in cfg.get("exclude", [])) if n]
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     feeds = all_feeds(cfg)
@@ -631,20 +713,22 @@ def cmd_generate(args):
         try:
             nets, status, fetched = get_feed(cfg, key, feed, now, args.force)
         except Exception as e:
-            failures += 1
+            waiting = isinstance(e, DownloadLimitWait)
+            failures += 0 if waiting else 1
             msg = mask(cfg, str(e))
             fetched, nets = read_cache(cfg, key)
             if nets is None:
-                log(f"[fail] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
-                report[key] = {"status": f"failed: {msg}"}
+                log(f"[{'wait' if waiting else 'fail'}] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
+                report[key] = {"status": f"{'waiting' if waiting else 'failed'}: {msg}"}
                 continue
-            log(f"[fail] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
-            status = f"failed, using cache: {msg}"
+            log(f"[{'wait' if waiting else 'fail'}] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
+            status = f"{'waiting' if waiting else 'failed'}, using cache: {msg}"
         good = [n for n in nets if blockable(n, excludes)]
         per_feed[key] = good
         report[key] = {"status": status, "fetched": fetched, "entries": len(good),
                        "dropped": len(nets) - len(good), "name": feed["name"]}
-        if not status.startswith("failed"):
+        mark_stale(cfg, key, report[key])
+        if not status.startswith(("failed", "waiting")):
             log(f"[{status}] {key}: {len(good)} entries ({len(nets) - len(good)} private/excluded dropped)")
 
     if not per_feed:
@@ -697,6 +781,9 @@ def cmd_generate(args):
     domains = generate_domains(cfg, now, args.force)
     failures += domains.pop("_failures")
     status["domains"] = domains
+    status["stale_hours"] = cfg.get("stale_hours")
+    status["stale_feeds"] = sorted(k for sec in (report, domains.get("feeds", {}))
+                                   for k, r in sec.items() if r.get("stale"))
     write_atomic(os.path.join(out, "status.json"), json.dumps(status, indent=2) + "\n")
     log(f"[done] blocklist.txt: {len(combined)} entries ({len(v4)} IPv4, {len(v6)} IPv6, "
         f"{v4_addrs:,} IPv4 addresses covered) -> {out}")
@@ -822,20 +909,22 @@ def generate_domains(cfg, now, force):
         try:
             domains, status, fetched = get_domain_feed(cfg, key, feed, now, force)
         except Exception as e:
-            failures += 1
+            waiting = isinstance(e, DownloadLimitWait)
+            failures += 0 if waiting else 1
             msg = mask(cfg, str(e))
             fetched, domains = read_domain_cache(cfg, key)
             if domains is None:
-                log(f"[fail] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
-                report[key] = {"status": f"failed: {msg}"}
+                log(f"[{'wait' if waiting else 'fail'}] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
+                report[key] = {"status": f"{'waiting' if waiting else 'failed'}: {msg}"}
                 continue
-            log(f"[fail] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
-            status = f"failed, using cache: {msg}"
+            log(f"[{'wait' if waiting else 'fail'}] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
+            status = f"{'waiting' if waiting else 'failed'}, using cache: {msg}"
         good = {d for d in domains if not domain_protected(d, user_ex)}
         per_feed[key] = good
         report[key] = {"status": status, "fetched": fetched, "entries": len(good),
                        "dropped": len(domains) - len(good), "name": feed["name"]}
-        if not status.startswith("failed"):
+        mark_stale(cfg, key, report[key])
+        if not status.startswith(("failed", "waiting")):
             log(f"[{status}] {key}: {len(good)} domains ({len(domains) - len(good)} protected/excluded dropped)")
 
     if not per_feed:
@@ -865,6 +954,36 @@ def generate_domains(cfg, now, force):
             "_failures": failures}
 
 
+def cmd_check_feeds(args):
+    """Download every feed that needs no key and report whether it still
+    works. Used by the weekly GitHub Actions job (exit code 1 = a feed broke)."""
+    global BACKOFF_ENABLED
+    BACKOFF_ENABLED = False
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    items = [("ip", k, f) for k, f in FEEDS.items()] + [("domain", k, f) for k, f in DOMAIN_FEEDS.items()]
+    bad, checked = [], 0
+    for kind, key, feed in items:
+        if feed.get("needs") or "{" in feed["url"]:
+            log(f"SKIP {kind:6} {key:24} needs {feed.get('needs') or 'a key'}")
+            continue
+        checked += 1
+        try:
+            if kind == "ip":
+                n = len(download(feed, feed["url"], cfg))
+            else:
+                n = len({d for d in DOMAIN_PARSERS[feed["format"]](fetch(feed["url"], 2)) if d})
+            ok, msg = n > 0 or bool(feed.get("may_be_empty")), f"{n} entries"
+        except Exception as e:
+            ok = bool(feed.get("may_be_empty")) and "no entries" in str(e)
+            msg = f"{type(e).__name__}: {str(e)[:200]}"
+        if not ok:
+            bad.append(key)
+        log(f"{'OK  ' if ok else 'FAIL'} {kind:6} {key:24} {msg}  {feed['url']}")
+    log("")
+    log(f"{checked - len(bad)} of {checked} feeds OK" + (f"; broken: {', '.join(bad)}" if bad else ""))
+    return 1 if bad else 0
+
+
 # --------------------------------------------------------------------------- status / check
 
 def cmd_status(args):
@@ -882,15 +1001,19 @@ def cmd_status(args):
         log(f"parts:     {', '.join(st['parts'])} (list exceeds max_entries={st['max_entries']})")
     log("")
     log(f"{'feed':18} {'entries':>8}  {'fetched':21} status")
+    flag = lambda r: "  STALE" if r.get("stale") else ""
     for key, r in st["feeds"].items():
-        log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}")
+        log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}{flag(r)}")
     dom = st.get("domains")
     if dom:
         log("")
         log(f"domains:   {dom['entries']} entries in domainlist.txt"
             + (f" (parts: {', '.join(dom['parts'])})" if dom.get("parts") else ""))
         for key, r in dom["feeds"].items():
-            log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}")
+            log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}{flag(r)}")
+    if st.get("stale_feeds"):
+        log("")
+        log(f"STALE (no successful download for over {st.get('stale_hours')} h): {', '.join(st['stale_feeds'])}")
     s = cfg["serve"]
     scheme = "https" if s.get("tls_cert") else "http"
     log("")
@@ -1150,6 +1273,7 @@ def main():
     p.add_argument("--refresh-hours", type=float, help="default: FGTF_REFRESH_HOURS or 6")
     p.set_defaults(fn=cmd_run)
     sub.add_parser("status", help="show the last generation result").set_defaults(fn=cmd_status)
+    sub.add_parser("check-feeds", help="test that every keyless feed still downloads").set_defaults(fn=cmd_check_feeds)
     p = sub.add_parser("check", help="show which feeds list an IP address or domain")
     p.add_argument("ip"); p.set_defaults(fn=cmd_check)
     sub.add_parser("defaults", help=argparse.SUPPRESS).set_defaults(
