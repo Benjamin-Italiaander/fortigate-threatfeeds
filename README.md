@@ -33,7 +33,7 @@ over HTTP or HTTPS.
 | [IPsum level 3](https://github.com/stamparm/ipsum) | IPs found on 3+ blacklists | off | – |
 | [FireHOL level 2](https://iplists.firehol.org/?ipset=firehol_level2) | attacks seen in the last 48 hours | off | – |
 | Team Cymru full bogons IPv6 | unallocated IPv6 space, **~160,000 entries** (too big for most FortiGate lists) | off | – |
-| [Hagezi TIF IPs](https://github.com/hagezi/dns-blocklists#tif) | IPs from the Hagezi threat intelligence feeds (~35k) | off | – |
+| [Hagezi TIF IPs](https://github.com/hagezi/dns-blocklists#tif) | IPs from the Hagezi threat intelligence feeds (~35k) | on | – |
 | [abuse.ch SSLBL](https://sslbl.abuse.ch/) | malicious TLS infrastructure: **retired, currently empty** | off | – |
 
 A feed whose key is not set is skipped automatically. Notes:
@@ -256,7 +256,7 @@ FortiGate **DNS filter**:
 | URLhaus domains | malware download domains (abuse.ch key) | on |
 | [Hagezi TIF mini](https://github.com/hagezi/dns-blocklists#tif) | threat intelligence feeds: malware, phishing, C2, scam (~135k) | on |
 | [OpenPhish](https://openphish.com/) | active phishing sites | on |
-| Hagezi TIF medium | larger version (~400k) | off |
+| Hagezi TIF medium | larger version (~400k) | on |
 | [Phishing Army](https://phishing.army/) | phishing domains (~150k) | on |
 
 **Safety:**
@@ -306,7 +306,7 @@ end
 * `DOMAIN_FORMAT=plain` (default) lists `example.com`; whether that also
   matches `www.example.com` depends on FortiOS. `DOMAIN_FORMAT=wildcard` adds
   `*.example.com` for every entry, which doubles the size.
-* With the default feeds the list has about **250,000 domains**, so it is also
+* With the default feeds the list has about **510,000 domains**, so it is also
   written as `domainlist-part1.txt`, `domainlist-part2.txt`, … Add each part as
   its own connector (`set category 192`, `193`, …) and block all of them in
   the profile.

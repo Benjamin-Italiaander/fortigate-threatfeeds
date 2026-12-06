@@ -111,7 +111,7 @@ FEEDS = {
         "signup": "create a block list at https://viz.greynoise.io and set greynoise_block_url",
         "url": "{greynoise_block_url}"},
     "hagezi-tif-ips": {
-        "name": "Hagezi Threat Intelligence Feeds - IPs", "format": "plain", "default": False,
+        "name": "Hagezi Threat Intelligence Feeds - IPs", "format": "plain", "default": True,
         "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt"},
     "sslbl": {
         "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
@@ -137,7 +137,7 @@ DOMAIN_FEEDS = {
         "min_hours": 5.5,
         "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt"},
     "hagezi-tif-medium": {
-        "name": "Hagezi Threat Intelligence Feeds (medium, ~400k)", "format": "domains", "default": False,
+        "name": "Hagezi Threat Intelligence Feeds (medium, ~400k)", "format": "domains", "default": True,
         "min_hours": 5.5,
         "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt"},
     "openphish": {
