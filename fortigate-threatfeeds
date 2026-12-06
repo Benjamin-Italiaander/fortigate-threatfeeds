@@ -155,8 +155,10 @@ PROTECT_TREE = (
     "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com",
     "microsoft.com", "microsoftonline.com", "windowsupdate.com", "office.com", "office365.com",
     "live.com", "outlook.com", "apple.com", "icloud.com", "amazon.com", "cloudflare.com",
-    "fortinet.com", "fortinet.net", "fortiguard.com", "ubuntu.com", "debian.org", "python.org",
+    "fortinet.com", "fortinet.net", "fortiguard.com", "ubuntu.com", "canonical.com",
+    "launchpad.net", "snapcraft.io", "debian.org", "python.org", "pypi.org", "flathub.org",
     "dropbox.com", "discord.com", "wikipedia.org", "mozilla.org", "anthropic.com",
+    "abuse.ch", "spamhaus.org",
 )
 # User-content platforms: the platform itself stays reachable, but a single
 # malicious tenant (evil.pages.dev, phish.github.io, ...) may be blocked.
