@@ -1,5 +1,6 @@
 # docker compose up -d
-#   -> http://<host>:8080/blocklist.txt   (list refreshed every 6 hours)
+#   -> http://<host>:8080/blocklist.txt   IP list     (refreshed every 6 hours)
+#   -> http://<host>:8080/domainlist.txt  domain list (FortiGate DNS filter)
 #   -> ./output/  block list files on the host
 #   -> ./logs/    log file on the host
 #   -> ./cache/   downloaded feeds (keeps ThreatFox within its daily quota across restarts)
@@ -23,6 +24,11 @@ services:
       FGTF_FEEDS_ENABLE: ${FEEDS_ENABLE:-}
       FGTF_FEEDS_DISABLE: ${FEEDS_DISABLE:-}
       FGTF_EXCLUDE: ${EXCLUDE:-}
+      FGTF_DOMAIN_FEEDS_ENABLE: ${DOMAIN_FEEDS_ENABLE:-}
+      FGTF_DOMAIN_FEEDS_DISABLE: ${DOMAIN_FEEDS_DISABLE:-}
+      FGTF_EXCLUDE_DOMAINS: ${EXCLUDE_DOMAINS:-}
+      FGTF_DOMAIN_FORMAT: ${DOMAIN_FORMAT:-plain}
+      FGTF_MAX_DOMAIN_ENTRIES: ${MAX_DOMAIN_ENTRIES:-}
       FGTF_ALLOWED_CLIENTS: ${ALLOWED_CLIENTS:-}
       FGTF_BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
       FGTF_BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}

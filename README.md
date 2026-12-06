@@ -33,6 +33,7 @@ over HTTP or HTTPS.
 | [IPsum level 3](https://github.com/stamparm/ipsum) | IPs found on 3+ blacklists | off | – |
 | [FireHOL level 2](https://iplists.firehol.org/?ipset=firehol_level2) | attacks seen in the last 48 hours | off | – |
 | Team Cymru full bogons IPv6 | unallocated IPv6 space, **~160,000 entries** (too big for most FortiGate lists) | off | – |
+| [Hagezi TIF IPs](https://github.com/hagezi/dns-blocklists#tif) | IPs from the Hagezi threat intelligence feeds (~35k) | off | – |
 | [abuse.ch SSLBL](https://sslbl.abuse.ch/) | malicious TLS infrastructure: **retired, currently empty** | off | – |
 
 A feed whose key is not set is skipped automatically. Notes:
@@ -62,9 +63,11 @@ Served from `/var/lib/fortigate-threatfeeds/www/`:
 | File | Content |
 |---|---|
 | `blocklist.txt` | **all enabled feeds merged**, IPv4 + IPv6, one entry per line |
+| `domainlist.txt` | **malware / C2 / phishing domains** for a DNS filter (see [Domain block list](#3-domain-block-list-dns-filter)) |
+| `domainlist-partN.txt` | the domain list split, if it exceeds `max_domain_entries` |
 | `blocklist-ipv4.txt`, `blocklist-ipv6.txt` | the same, split by address family |
 | `blocklist-partN.txt` | only if the list exceeds `max_entries` (see [Limits](#fortigate-limits)) |
-| `feeds/<feed>.txt` | each source on its own, if you want separate FortiGate connectors per source |
+| `feeds/<feed>.txt`, `feeds/domains-<feed>.txt` | each source on its own, if you want separate FortiGate connectors per source |
 | `status.json` | when it was generated, entry counts, per-feed status |
 
 How the list is built:
@@ -240,6 +243,73 @@ use the feed as the source in a **local-in policy**.
 
 For IPv6 policies you can create a second connector that points at
 `blocklist-ipv6.txt` if your FortiOS version wants separate IPv4/IPv6 objects.
+
+### 3. Domain block list (DNS filter)
+
+Most malware connects by **domain name**, and those domains move between IPs
+constantly. `domainlist.txt` contains malware, C2 and phishing domains for a
+FortiGate **DNS filter**:
+
+| Domain feed | What it lists | Default |
+|---|---|---|
+| ThreatFox domains | malware / C2 domains (abuse.ch key) | on |
+| URLhaus domains | malware download domains (abuse.ch key) | on |
+| [Hagezi TIF mini](https://github.com/hagezi/dns-blocklists#tif) | threat intelligence feeds: malware, phishing, C2, scam (~135k) | on |
+| [OpenPhish](https://openphish.com/) | active phishing sites | on |
+| Hagezi TIF medium | larger version (~400k) | off |
+| [Phishing Army](https://phishing.army/) | phishing domains (~150k) | off |
+
+**Safety:**
+* Core services are never listed: GitHub, Google, Microsoft, Apple,
+  Cloudflare, Fortinet, Ubuntu, Debian, … and all their subdomains.
+* User-content platforms (`github.io`, `pages.dev`, `workers.dev`,
+  `sharepoint.com`, Google Cloud Storage buckets, …) are protected
+  themselves, but a single malicious site on them (`evil.pages.dev`) *is*
+  blocked.
+* Add your own exceptions with `EXCLUDE_DOMAINS` / `exclude_domains`.
+* `check` shows whether a domain is listed and by which feed:
+  `fortigate-threatfeeds check evil.example`.
+
+```
+config system external-resource
+    edit "threatfeeds-domains"
+        set type domain
+        set category 192
+        set resource "http://198.51.100.10:8080/domainlist.txt"
+        set refresh-rate 60
+    next
+end
+config dnsfilter profile
+    edit "block-threatfeeds"
+        config ftgd-dns
+            config filters
+                edit 0
+                    set category 192
+                    set action block
+                next
+            end
+        end
+        set block-botnet enable
+        set log-all-domain disable
+    next
+end
+```
+
+* Add the DNS filter profile to your outbound policies (`set dnsfilter-profile
+  "block-threatfeeds"`). It only sees DNS queries that pass through or are
+  answered by the FortiGate.
+* **Force all DNS through the FortiGate.** Block outbound UDP/TCP 53 and 853
+  for clients except to your resolver, and block the "DNS over HTTPS" entries
+  of the Internet Service Database, so malware can't use another resolver.
+* `set category` gives the feed a fixed remote-category number (192–221) so
+  the DNS filter can refer to it. Pick a free one.
+* `DOMAIN_FORMAT=plain` (default) lists `example.com`; whether that also
+  matches `www.example.com` depends on FortiOS. `DOMAIN_FORMAT=wildcard` adds
+  `*.example.com` for every entry, which doubles the size.
+* With the default feeds the list has about **160,000 domains**, so it is also
+  written as `domainlist-part1.txt`, `domainlist-part2.txt`, … Add each part as
+  its own connector (`set category 192`, `193`, …) and block all of them in
+  the profile.
 
 ### FortiGate limits
 

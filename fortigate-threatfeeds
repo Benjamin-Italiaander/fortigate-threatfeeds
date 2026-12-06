@@ -3,11 +3,11 @@
 External Block List (Threat Feed) and serve it over HTTP(S).
 
 Commands:
-  generate      download all enabled feeds and write the block list files
+  generate      download all enabled feeds and write the IP and domain block lists
   serve         serve the block list files to the FortiGate (HTTP or HTTPS)
   run           serve + regenerate every N hours in one process (Docker mode)
   status        show the last generation result
-  check IP      show which feeds list an IP (from the last generation)
+  check X       show which feeds list an IP address or domain (from the last generation)
 """
 import argparse
 import base64
@@ -110,6 +110,9 @@ FEEDS = {
         "needs": "greynoise_block_url",
         "signup": "create a block list at https://viz.greynoise.io and set greynoise_block_url",
         "url": "{greynoise_block_url}"},
+    "hagezi-tif-ips": {
+        "name": "Hagezi Threat Intelligence Feeds - IPs", "format": "plain", "default": False,
+        "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt"},
     "sslbl": {
         "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
         "format": "plain", "default": False,
@@ -119,6 +122,57 @@ FEEDS = {
 # Config values that are secrets: masked in logs and error messages.
 SECRETS = ("abusech_auth_key", "abuseipdb_api_key", "otx_api_key", "greynoise_block_url")
 
+# Domain block list (FortiGate "Domain Name" threat feed, used in a DNS filter).
+DOMAIN_FEEDS = {
+    "threatfox-domains": {
+        "name": "abuse.ch ThreatFox malware/C2 domains", "format": "hosts", "default": True,
+        "needs": "abusech_auth_key", "quota": True, "min_hours": 5.5,
+        "url": "https://threatfox-api.abuse.ch/v2/files/exports/{abusech_auth_key}/hostfile.txt"},
+    "urlhaus-domains": {
+        "name": "abuse.ch URLhaus malware download domains", "format": "hosts", "default": True,
+        "needs": "abusech_auth_key", "quota": True, "min_hours": 5.5,
+        "url": "https://urlhaus-api.abuse.ch/v2/files/exports/{abusech_auth_key}/hostfile.txt"},
+    "hagezi-tif-mini": {
+        "name": "Hagezi Threat Intelligence Feeds (mini)", "format": "domains", "default": True,
+        "min_hours": 5.5,
+        "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt"},
+    "hagezi-tif-medium": {
+        "name": "Hagezi Threat Intelligence Feeds (medium, ~400k)", "format": "domains", "default": False,
+        "min_hours": 5.5,
+        "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt"},
+    "openphish": {
+        "name": "OpenPhish community phishing feed", "format": "urls", "default": True,
+        "url": "https://openphish.com/feed.txt"},
+    "phishing-army": {
+        "name": "Phishing Army blocklist (~150k)", "format": "domains", "default": False,
+        "min_hours": 5.5,
+        "url": "https://phishing.army/download/phishing_army_blocklist.txt"},
+}
+
+# Never block these domains or anything below them (core services).
+PROTECT_TREE = (
+    "github.com", "githubusercontent.com", "githubassets.com", "gitlab.com",
+    "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com",
+    "microsoft.com", "microsoftonline.com", "windowsupdate.com", "office.com", "office365.com",
+    "live.com", "outlook.com", "apple.com", "icloud.com", "amazon.com", "cloudflare.com",
+    "fortinet.com", "fortinet.net", "fortiguard.com", "ubuntu.com", "debian.org", "python.org",
+    "dropbox.com", "discord.com", "wikipedia.org", "mozilla.org", "anthropic.com",
+)
+# User-content platforms: the platform itself stays reachable, but a single
+# malicious tenant (evil.pages.dev, phish.github.io, ...) may be blocked.
+PROTECT_EXACT = (
+    "github.io", "pages.dev", "workers.dev", "netlify.app", "vercel.app", "web.app",
+    "firebaseapp.com", "appspot.com", "herokuapp.com", "azurewebsites.net", "sharepoint.com",
+    "blob.core.windows.net", "s3.amazonaws.com", "amazonaws.com", "cloudfront.net",
+    "ngrok.io", "ngrok-free.app", "glitch.me", "repl.co", "weebly.com", "wixsite.com",
+    "blogspot.com", "wordpress.com", "duckdns.org", "no-ip.com", "storage.googleapis.com",
+)
+# Tenant hosting below an otherwise protected domain: <tenant>.<suffix> may be
+# blocked (e.g. a malicious Google Cloud Storage bucket), the suffix itself not.
+TENANT_SUFFIXES = ("storage.googleapis.com",)
+DOMAIN_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+"
+                       r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$")
+
 DEFAULT_CONFIG = {
     "abusech_auth_key": "",
     "abuseipdb_api_key": "",
@@ -127,6 +181,10 @@ DEFAULT_CONFIG = {
     "otx_days": 30,
     "greynoise_block_url": "",
     "feeds": {k: v["default"] for k, v in FEEDS.items()},
+    "domain_feeds": {k: v["default"] for k, v in DOMAIN_FEEDS.items()},
+    "exclude_domains": [],
+    "domain_format": "plain",
+    "max_domain_entries": 131072,
     "custom_feeds": [],
     "exclude": [],
     "output_dir": "/var/lib/fortigate-threatfeeds/www",
@@ -234,6 +292,18 @@ def apply_env(cfg):
             cfg["feeds"][f] = on
     if env_list("EXCLUDE"):
         cfg["exclude"] = list(cfg.get("exclude", [])) + env_list("EXCLUDE")
+    for name, on in (("DOMAIN_FEEDS_ENABLE", True), ("DOMAIN_FEEDS_DISABLE", False)):
+        for f in env_list(name):
+            if f not in DOMAIN_FEEDS and (name, f) not in _warned:
+                _warned.add((name, f))
+                log(f"[warn] {name}: unknown domain feed {f!r} (known: {', '.join(DOMAIN_FEEDS)})")
+            cfg["domain_feeds"][f] = on
+    if env_list("EXCLUDE_DOMAINS"):
+        cfg["exclude_domains"] = list(cfg.get("exclude_domains", [])) + env_list("EXCLUDE_DOMAINS")
+    if env("DOMAIN_FORMAT"):
+        cfg["domain_format"] = env("DOMAIN_FORMAT")
+    if env("MAX_DOMAIN_ENTRIES"):
+        cfg["max_domain_entries"] = int(env("MAX_DOMAIN_ENTRIES"))
     for key in ("output_dir", "cache_dir"):
         if env(key.upper()):
             cfg[key] = env(key.upper())
@@ -550,7 +620,7 @@ def cmd_generate(args):
                    for n in ipaddress.collapse_addresses([x for x in nets if x.version == v])]
             write_atomic(os.path.join(feeds_dir, key + ".txt"), "\n".join(agg) + "\n")
         for fn in os.listdir(feeds_dir):
-            if fn.endswith(".txt") and fn[:-4] not in per_feed:
+            if fn.endswith(".txt") and not fn.startswith("domains-") and fn[:-4] not in per_feed:
                 os.remove(os.path.join(feeds_dir, fn))
 
     v4_addrs = sum(n.num_addresses for n in v4)
@@ -558,10 +628,167 @@ def cmd_generate(args):
               "ipv4_entries": len(v4), "ipv6_entries": len(v6),
               "ipv4_addresses_covered": v4_addrs, "parts": parts,
               "max_entries": limit, "feeds": report}
+    domains = generate_domains(cfg, now, args.force)
+    failures += domains.pop("_failures")
+    status["domains"] = domains
     write_atomic(os.path.join(out, "status.json"), json.dumps(status, indent=2) + "\n")
     log(f"[done] blocklist.txt: {len(combined)} entries ({len(v4)} IPv4, {len(v6)} IPv6, "
         f"{v4_addrs:,} IPv4 addresses covered) -> {out}")
     return 1 if failures else 0
+
+
+# --------------------------------------------------------------------------- domains
+
+def norm_domain(text):
+    d = (text or "").strip().lower().rstrip(".")
+    if d.startswith("*."):
+        d = d[2:]
+    if not DOMAIN_RE.match(d):
+        return None
+    try:
+        ipaddress.ip_address(d)
+        return None
+    except ValueError:
+        return d
+
+
+def parse_hosts_domains(data):
+    """hosts format (127.0.0.1 example.com) or one domain per line."""
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line or line[0] == "!":
+            continue
+        parts = line.split()
+        yield norm_domain(parts[1] if len(parts) > 1 else parts[0])
+
+
+def parse_url_domains(data):
+    """URL list: the host name of every URL (URLs on IP addresses are skipped)."""
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            try:
+                yield norm_domain(urllib.parse.urlsplit(line).hostname)
+            except ValueError:
+                continue
+
+
+DOMAIN_PARSERS = {"hosts": parse_hosts_domains, "domains": parse_hosts_domains,
+                  "urls": parse_url_domains}
+
+
+def domain_protected(d, user_excludes=()):
+    if d in PROTECT_EXACT:
+        return True
+    if any(d.endswith("." + t) for t in TENANT_SUFFIXES) and not any(
+            d == u or d.endswith("." + u) for u in user_excludes):
+        return False
+    for p in PROTECT_TREE + tuple(user_excludes):
+        if d == p or d.endswith("." + p):
+            return True
+    return False
+
+
+def read_domain_cache(cfg, key):
+    try:
+        with open(cache_path(cfg, "domains-" + key)) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None, None
+    stamp = lines[0][2:] if lines and lines[0].startswith("# ") else None
+    return stamp, {l for l in lines[1:] if l}
+
+
+def get_domain_feed(cfg, key, feed, now, force):
+    stamp, cached = read_domain_cache(cfg, key)
+    if feed.get("quota"):
+        force = False
+    if cached is not None and not force and age_hours(stamp) < feed.get("min_hours", 1):
+        return cached, "cached", stamp
+    url = feed["url"].format_map(feed_values(cfg))
+    data = fetch(url, 1 if feed.get("quota") else 3)
+    domains = {d for d in DOMAIN_PARSERS[feed["format"]](data) if d}
+    if not domains:
+        raise ValueError("feed returned no domains")
+    write_atomic(cache_path(cfg, "domains-" + key),
+                 f"# {now}\n" + "\n".join(sorted(domains)) + "\n", 0o640)
+    return domains, "ok", now
+
+
+def write_with_parts(out, base, lines, limit):
+    """Write <base>.txt and, above limit, <base>-partN.txt files."""
+    write_atomic(os.path.join(out, base + ".txt"), "\n".join(lines) + ("\n" if lines else ""))
+    for old in os.listdir(out):
+        if re.fullmatch(re.escape(base) + r"-part\d+\.txt", old):
+            os.remove(os.path.join(out, old))
+    parts = []
+    if limit and len(lines) > limit:
+        for i in range(0, len(lines), limit):
+            name = f"{base}-part{i // limit + 1}.txt"
+            write_atomic(os.path.join(out, name), "\n".join(lines[i:i + limit]) + "\n")
+            parts.append(name)
+        log(f"[warn] {base}.txt has {len(lines)} entries, more than {limit}: "
+            f"use {', '.join(parts)} as separate FortiGate threat feeds")
+    return parts
+
+
+def generate_domains(cfg, now, force):
+    """Build domainlist.txt. Returns the status section (with a _failures count)."""
+    out = cfg["output_dir"]
+    user_ex = [d for d in (norm_domain(x) for x in cfg.get("exclude_domains", [])) if d]
+    per_feed, report, failures = {}, {}, 0
+    for key, feed in DOMAIN_FEEDS.items():
+        if not cfg.get("domain_feeds", {}).get(key):
+            continue
+        need = feed.get("needs")
+        if need and not cfg.get(need):
+            log(f"[skip] {key}: {need} not set")
+            report[key] = {"status": f"skipped ({need} not set)"}
+            continue
+        try:
+            domains, status, fetched = get_domain_feed(cfg, key, feed, now, force)
+        except Exception as e:
+            failures += 1
+            msg = mask(cfg, str(e))
+            fetched, domains = read_domain_cache(cfg, key)
+            if domains is None:
+                log(f"[fail] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
+                report[key] = {"status": f"failed: {msg}"}
+                continue
+            log(f"[fail] {key}: {type(e).__name__}: {msg} (using cached copy from {fetched})")
+            status = f"failed, using cache: {msg}"
+        good = {d for d in domains if not domain_protected(d, user_ex)}
+        per_feed[key] = good
+        report[key] = {"status": status, "fetched": fetched, "entries": len(good),
+                       "dropped": len(domains) - len(good), "name": feed["name"]}
+        if not status.startswith("failed"):
+            log(f"[{status}] {key}: {len(good)} domains ({len(domains) - len(good)} protected/excluded dropped)")
+
+    if not per_feed:
+        return {"entries": 0, "feeds": report, "_failures": failures}
+
+    merged = set().union(*per_feed.values())
+    fmt = cfg.get("domain_format", "plain")
+    if fmt == "wildcard":
+        # a listed parent already covers its subdomains: keep only the top-most entry
+        top = {d for d in merged if not any(d.endswith("." + p) for p in
+                                            (d.split(".", i)[-1] for i in range(1, d.count("."))) if p in merged)}
+        lines = sorted(set(top) | {"*." + d for d in top})
+    else:
+        lines = sorted(merged)
+    parts = write_with_parts(out, "domainlist", lines, int(cfg.get("max_domain_entries") or 0))
+    if cfg.get("per_feed_files", True):
+        feeds_dir = os.path.join(out, "feeds")
+        os.makedirs(feeds_dir, exist_ok=True)
+        for key, doms in per_feed.items():
+            write_atomic(os.path.join(feeds_dir, f"domains-{key}.txt"), "\n".join(sorted(doms)) + "\n")
+        for fn in os.listdir(feeds_dir):
+            if fn.startswith("domains-") and fn.endswith(".txt") and fn[8:-4] not in per_feed:
+                os.remove(os.path.join(feeds_dir, fn))
+    log(f"[done] domainlist.txt: {len(lines)} entries ({len(merged)} unique domains, format {fmt})")
+    return {"entries": len(lines), "unique_domains": len(merged), "format": fmt, "parts": parts,
+            "max_entries": int(cfg.get("max_domain_entries") or 0), "feeds": report,
+            "_failures": failures}
 
 
 # --------------------------------------------------------------------------- status / check
@@ -583,11 +810,37 @@ def cmd_status(args):
     log(f"{'feed':18} {'entries':>8}  {'fetched':21} status")
     for key, r in st["feeds"].items():
         log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}")
+    dom = st.get("domains")
+    if dom:
+        log("")
+        log(f"domains:   {dom['entries']} entries in domainlist.txt"
+            + (f" (parts: {', '.join(dom['parts'])})" if dom.get("parts") else ""))
+        for key, r in dom["feeds"].items():
+            log(f"{key:18} {r.get('entries', 0):>8}  {r.get('fetched') or '-':21} {r['status']}")
     s = cfg["serve"]
     scheme = "https" if s.get("tls_cert") else "http"
     log("")
-    log(f"FortiGate URL: {scheme}://<this-server>:{s['port']}/blocklist.txt")
+    log(f"FortiGate URLs: {scheme}://<this-server>:{s['port']}/blocklist.txt  (type: IP address)")
+    log(f"                {scheme}://<this-server>:{s['port']}/domainlist.txt (type: domain name)")
     return 0
+
+
+def check_domain(cfg, text):
+    d = norm_domain(text)
+    if not d:
+        die(f"not an IP address or domain: {text}")
+    user_ex = [x for x in (norm_domain(e) for e in cfg.get("exclude_domains", [])) if x]
+    candidates = [d] + [d.split(".", i)[-1] for i in range(1, d.count("."))]
+    hits = []
+    for key in DOMAIN_FEEDS:
+        _, doms = read_domain_cache(cfg, key)
+        found = [c for c in candidates if doms and c in doms]
+        if found:
+            hits.append(f"{key} ({found[0]})")
+    if domain_protected(d, user_ex):
+        log(f"{d}: protected (core service or exclude_domains) - never in the domain list")
+    log(f"{d}: " + ("listed by " + ", ".join(hits) if hits else "not on any cached domain feed"))
+    return 3 if hits and not domain_protected(d, user_ex) else 0
 
 
 def cmd_check(args):
@@ -595,7 +848,7 @@ def cmd_check(args):
     try:
         ip = ipaddress.ip_address(args.ip)
     except ValueError:
-        die(f"not an IP address: {args.ip}")
+        return check_domain(cfg, args.ip)
     hits = []
     for key in all_feeds(cfg):
         _, nets = read_cache(cfg, key)
@@ -823,7 +1076,7 @@ def main():
     p.add_argument("--refresh-hours", type=float, help="default: FGTF_REFRESH_HOURS or 6")
     p.set_defaults(fn=cmd_run)
     sub.add_parser("status", help="show the last generation result").set_defaults(fn=cmd_status)
-    p = sub.add_parser("check", help="show which feeds list an IP")
+    p = sub.add_parser("check", help="show which feeds list an IP address or domain")
     p.add_argument("ip"); p.set_defaults(fn=cmd_check)
     sub.add_parser("defaults", help=argparse.SUPPRESS).set_defaults(
         fn=lambda a: print(json.dumps(DEFAULT_CONFIG, indent=2)))

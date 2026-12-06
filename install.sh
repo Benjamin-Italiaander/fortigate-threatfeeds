@@ -254,7 +254,14 @@ cat <<'EOF'
 end
 
 Then use "threatfeeds-ip" as destination (outbound) or source (inbound) address
-in a deny policy at the top of your policy list. See README.md for details.
+in a deny policy at the top of your policy list.
+
+Domain list (DNS filter): same as above with
+    edit "threatfeeds-domains"
+        set type domain
+        set category 192
+        set resource "${URL%/blocklist.txt}/domainlist.txt"
+and block category 192 in a DNS filter profile. See README.md for details.
 EOF
 echo
 say "Done. Upgrade later with: git pull && sudo ./install.sh"
