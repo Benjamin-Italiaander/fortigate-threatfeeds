@@ -144,7 +144,7 @@ DOMAIN_FEEDS = {
         "name": "OpenPhish community phishing feed", "format": "urls", "default": True,
         "url": "https://openphish.com/feed.txt"},
     "phishing-army": {
-        "name": "Phishing Army blocklist (~150k)", "format": "domains", "default": False,
+        "name": "Phishing Army blocklist (~150k)", "format": "domains", "default": True,
         "min_hours": 5.5,
         "url": "https://phishing.army/download/phishing_army_blocklist.txt"},
 }

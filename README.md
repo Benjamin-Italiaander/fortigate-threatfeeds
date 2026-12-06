@@ -257,7 +257,7 @@ FortiGate **DNS filter**:
 | [Hagezi TIF mini](https://github.com/hagezi/dns-blocklists#tif) | threat intelligence feeds: malware, phishing, C2, scam (~135k) | on |
 | [OpenPhish](https://openphish.com/) | active phishing sites | on |
 | Hagezi TIF medium | larger version (~400k) | off |
-| [Phishing Army](https://phishing.army/) | phishing domains (~150k) | off |
+| [Phishing Army](https://phishing.army/) | phishing domains (~150k) | on |
 
 **Safety:**
 * Core services are never listed: GitHub, Google, Microsoft, Apple,
@@ -306,7 +306,7 @@ end
 * `DOMAIN_FORMAT=plain` (default) lists `example.com`; whether that also
   matches `www.example.com` depends on FortiOS. `DOMAIN_FORMAT=wildcard` adds
   `*.example.com` for every entry, which doubles the size.
-* With the default feeds the list has about **160,000 domains**, so it is also
+* With the default feeds the list has about **250,000 domains**, so it is also
   written as `domainlist-part1.txt`, `domainlist-part2.txt`, … Add each part as
   its own connector (`set category 192`, `193`, …) and block all of them in
   the profile.
