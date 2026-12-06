@@ -234,6 +234,20 @@ journalctl -u fortigate-threatfeeds-serve     # who downloaded the list
 * After editing, run `sudo systemctl restart fortigate-threatfeeds-serve` and
   `sudo systemctl start fortigate-threatfeeds-generate`.
 
+### ThreatFox download quota
+
+abuse.ch lets each export file be downloaded about **4 times its size per day**
+(partial and cancelled downloads count too), and the limit resets at 00:00 UTC.
+The tool therefore:
+* fetches the **full** export at most once every 24 hours;
+* merges the small **recent** export in between, at most every ~6 hours;
+* never retries ThreatFox downloads;
+* keeps the last good copy when a download is refused (HTTP 429).
+
+The quota may apply per Auth-Key. If many machines share one key, they compete
+for the same 4 downloads a day. For more than about 3 machines, give each its
+own key (free at <https://auth.abuse.ch/>).
+
 ## Security
 
 * Both services run as the unprivileged user `fgtfeeds` with systemd

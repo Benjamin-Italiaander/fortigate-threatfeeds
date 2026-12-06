@@ -254,7 +254,9 @@ def write_cache(cfg, key, nets, stamp):
 
 
 def download(feed, url):
-    raw = {n for n in PARSERS[feed["format"]](fetch(url)) if n is not None}
+    # No retries for quota-limited feeds: abuse.ch counts partial downloads too.
+    attempts = 1 if feed.get("recent_url") else 3
+    raw = {n for n in PARSERS[feed["format"]](fetch(url, attempts)) if n is not None}
     if not raw:
         raise ValueError("feed returned no entries")
     return raw
