@@ -15,16 +15,43 @@ over HTTP or HTTPS.
 
 ## Sources
 
-| Feed | What it lists | Default |
-|---|---|---|
-| [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) (IPv4 + IPv6) | hijacked / criminal netblocks | on |
-| [abuse.ch ThreatFox](https://threatfox.abuse.ch/) | malware C2 / payload IPs (needs free [Auth-Key](https://auth.abuse.ch/)) | on |
-| [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/) | botnet C2 servers | on |
-| [Emerging Threats compromised](https://rules.emergingthreats.net/blockrules/) | known compromised hosts | on |
-| [DShield](https://feeds.dshield.org/block.txt) | top 20 attacking /24 networks | on |
-| [CINS Army](https://cinsscore.com/) | poor-reputation IPs (scanners, attackers) | on |
-| [blocklist.de](https://www.blocklist.de/) | IPs attacking SSH/mail/web services | off |
-| [IPsum level 3](https://github.com/stamparm/ipsum) | IPs found on 3+ blacklists | off |
+| Feed | What it lists | Default | Key |
+|---|---|---|---|
+| [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) (IPv4 + IPv6) | criminally controlled networks | on | – |
+| [abuse.ch ThreatFox](https://threatfox.abuse.ch/) | malware IOCs and C2 servers | on | [abuse.ch](https://auth.abuse.ch/) |
+| [abuse.ch URLhaus](https://urlhaus.abuse.ch/) | hosts serving malware right now (only URLs with an IP address as host) | on | [abuse.ch](https://auth.abuse.ch/) |
+| [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/) | botnet C2 servers | on | – |
+| [Emerging Threats](https://rules.emergingthreats.net/blockrules/) | known compromised hosts | on | – |
+| [DShield](https://feeds.dshield.org/block.txt) | top 20 attacking /24 networks | on | – |
+| [CINS Army](https://cinsscore.com/) | poor-reputation IPs (scanners, attackers) | on | – |
+| [FireHOL level 1](https://iplists.firehol.org/?ipset=firehol_level1) | aggregated lists, minimum false positives | on | – |
+| [Team Cymru full bogons](https://www.team-cymru.org/bogon-reference.html) IPv4 | unallocated address space (spoofed sources) | on | – |
+| [AbuseIPDB](https://www.abuseipdb.com/) | community-reported abusive IPs (confidence ≥ 90) | on | [free key](https://www.abuseipdb.com/account/api) |
+| [AlienVault OTX](https://otx.alienvault.com/) | IPs from your subscribed pulses (last 30 days) | on | [free key](https://otx.alienvault.com/settings) |
+| [GreyNoise Block](https://viz.greynoise.io/) | internet scanners, from your own GreyNoise block list | on | your list URL |
+| [blocklist.de](https://www.blocklist.de/) | brute force and attacks on SSH/mail/web | off | – |
+| [IPsum level 3](https://github.com/stamparm/ipsum) | IPs found on 3+ blacklists | off | – |
+| [FireHOL level 2](https://iplists.firehol.org/?ipset=firehol_level2) | attacks seen in the last 48 hours | off | – |
+| Team Cymru full bogons IPv6 | unallocated IPv6 space, **~160,000 entries** (too big for most FortiGate lists) | off | – |
+| [abuse.ch SSLBL](https://sslbl.abuse.ch/) | malicious TLS infrastructure: **retired, currently empty** | off | – |
+
+A feed whose key is not set is skipped automatically. Notes:
+* **Private ranges are always removed.** FireHOL and the bogon lists include
+  private ranges (10/8, 192.168/16, 100.64/10, ...). They are always dropped,
+  so the list can never block your LAN.
+* **URLhaus** lists malware URLs. Only those whose host is an IP address are
+  used. Domains such as GitHub or Google Drive are shared by many people and
+  are never resolved and blocked.
+* **GreyNoise** has no free bulk download through its API. Create a block list
+  in GreyNoise (free tier available) and put its personal URL in
+  `GREYNOISE_BLOCK_URL` / `greynoise_block_url`.
+* **Download limits are respected:**
+  * AbuseIPDB: at most 4 downloads a day; the free tier allows 5.
+  * URLhaus and OTX: every 12 hours.
+  * ThreatFox: see [below](#threatfox-download-quota).
+* With all default feeds on, the list can grow beyond 100,000 entries. Watch
+  `status` for `blocklist-partN.txt` files if your FortiGate's per-list limit
+  is lower (see [Limits](#fortigate-limits)).
 
 You can add your own feeds too (see [Configuration](#configuration)).
 
@@ -247,6 +274,11 @@ journalctl -u fortigate-threatfeeds-serve     # who downloaded the list
 ```json
 {
   "abusech_auth_key": "",
+  "abuseipdb_api_key": "",
+  "abuseipdb_confidence": 90,
+  "otx_api_key": "",
+  "otx_days": 30,
+  "greynoise_block_url": "",
   "feeds": { "spamhaus-drop": true, "threatfox": true, "blocklist-de": false, "...": "..." },
   "custom_feeds": [
     {"id": "company", "name": "Company blocklist",

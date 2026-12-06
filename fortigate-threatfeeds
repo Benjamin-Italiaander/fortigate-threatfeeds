@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -45,7 +46,7 @@ FEEDS = {
         "url": "https://www.spamhaus.org/drop/dropv6.txt"},
     "threatfox": {
         "name": "abuse.ch ThreatFox IOCs (ip:port)", "format": "threatfox", "default": True,
-        "needs_key": True,
+        "needs": "abusech_auth_key", "quota": True,
         # abuse.ch allows each export to be downloaded ~4x its size per day, so the
         # full export is fetched once a day and the recent export merged in between.
         "url": "https://threatfox-api.abuse.ch/v2/files/exports/{abusech_auth_key}/full.csv.zip",
@@ -70,10 +71,61 @@ FEEDS = {
     "ipsum-3": {
         "name": "IPsum level 3 (on 3+ blacklists)", "format": "plain", "default": False,
         "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt"},
+    "urlhaus": {
+        # Only URLs whose host is a literal IP are used: domain names (e.g. GitHub,
+        # Google Drive) are shared infrastructure and must never be blocked by IP.
+        "name": "abuse.ch URLhaus malware download hosts (IP URLs, online)",
+        "format": "urlhaus", "default": True,
+        "needs": "abusech_auth_key", "quota": True, "min_hours": 12,
+        "url": "https://urlhaus-api.abuse.ch/v2/files/exports/{abusech_auth_key}/online.csv"},
+    "firehol-level1": {
+        "name": "FireHOL level 1 (aggregated, maximum protection, minimum false positives)",
+        "format": "plain", "default": True,
+        "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"},
+    "firehol-level2": {
+        "name": "FireHOL level 2 (attacks seen in the last 48 hours)",
+        "format": "plain", "default": False,
+        "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset"},
+    "cymru-bogons-v4": {
+        "name": "Team Cymru full bogons IPv4 (unallocated space)", "format": "plain", "default": True,
+        "url": "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt"},
+    "cymru-bogons-v6": {
+        # ~160,000 entries: larger than most FortiGate per-list limits.
+        "name": "Team Cymru full bogons IPv6 (unallocated space)", "format": "plain", "default": False,
+        "url": "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv6.txt"},
+    "abuseipdb": {
+        "name": "AbuseIPDB blacklist", "format": "plain", "default": True,
+        "needs": "abuseipdb_api_key", "quota": True, "min_hours": 5.5,
+        "signup": "free key: https://www.abuseipdb.com/account/api",
+        "url": "https://api.abuseipdb.com/api/v2/blacklist?confidenceMinimum={abuseipdb_confidence}",
+        "headers": {"Key": "{abuseipdb_api_key}", "Accept": "text/plain"}},
+    "otx": {
+        "name": "AlienVault OTX (IPs from subscribed pulses)", "format": "otx", "default": True,
+        "needs": "otx_api_key", "quota": True, "min_hours": 12,
+        "signup": "free key: https://otx.alienvault.com/settings",
+        "url": "https://otx.alienvault.com/api/v1/pulses/subscribed?limit=50&modified_since={otx_since}",
+        "headers": {"X-OTX-API-KEY": "{otx_api_key}"}},
+    "greynoise": {
+        "name": "GreyNoise Block list (your personal list URL)", "format": "plain", "default": True,
+        "needs": "greynoise_block_url",
+        "signup": "create a block list at https://viz.greynoise.io and set greynoise_block_url",
+        "url": "{greynoise_block_url}"},
+    "sslbl": {
+        "name": "abuse.ch SSL Blacklist botnet C2 IPs (not updated since 2025-01)",
+        "format": "plain", "default": False,
+        "url": "https://sslbl.abuse.ch/blacklist/sslipblacklist.txt"},
 }
+
+# Config values that are secrets: masked in logs and error messages.
+SECRETS = ("abusech_auth_key", "abuseipdb_api_key", "otx_api_key", "greynoise_block_url")
 
 DEFAULT_CONFIG = {
     "abusech_auth_key": "",
+    "abuseipdb_api_key": "",
+    "abuseipdb_confidence": 90,
+    "otx_api_key": "",
+    "otx_days": 30,
+    "greynoise_block_url": "",
     "feeds": {k: v["default"] for k, v in FEEDS.items()},
     "custom_feeds": [],
     "exclude": [],
@@ -168,8 +220,12 @@ def load_config():
 
 def apply_env(cfg):
     """FGTF_* environment variables override the config file (Docker mode)."""
-    if env("ABUSECH_AUTH_KEY"):
-        cfg["abusech_auth_key"] = env("ABUSECH_AUTH_KEY")
+    for key in SECRETS:
+        if env(key.upper()):
+            cfg[key] = env(key.upper())
+    for key in ("abuseipdb_confidence", "otx_days"):
+        if env(key.upper()):
+            cfg[key] = int(env(key.upper()))
     for name, on in (("FEEDS_ENABLE", True), ("FEEDS_DISABLE", False)):
         for f in env_list(name):
             if f not in FEEDS and (name, f) not in _warned:
@@ -218,9 +274,9 @@ def to_net(token):
 
 # --------------------------------------------------------------------------- feeds
 
-def fetch(url, attempts=3):
-    """Download with retries: large exports (ThreatFox) sometimes break off mid-transfer."""
-    req = urllib.request.Request(url, headers={"User-Agent": f"fortigate-threatfeeds/{VERSION}"})
+def fetch(url, attempts=3, headers=None):
+    """Download with retries (quota-limited feeds pass attempts=1)."""
+    req = urllib.request.Request(url, headers=dict(headers or {}, **{"User-Agent": f"fortigate-threatfeeds/{VERSION}"}))
     for attempt in range(1, attempts + 1):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
@@ -269,7 +325,29 @@ def parse_threatfox(data):
         yield to_net(row[2].strip().rsplit(":", 1)[0].strip("[]"))
 
 
-PARSERS = {"plain": parse_plain, "dshield": parse_dshield, "threatfox": parse_threatfox}
+def parse_urlhaus(data):
+    """URLhaus CSV: keep only URLs whose host is a literal IP address."""
+    lines = (l for l in data.decode("utf-8", "replace").splitlines() if l and not l.startswith("#"))
+    for row in csv.reader(lines, skipinitialspace=True):
+        if len(row) < 3:
+            continue
+        try:
+            host = urllib.parse.urlsplit(row[2].strip()).hostname or ""
+            yield to_net(str(ipaddress.ip_address(host)))
+        except ValueError:
+            continue
+
+
+def parse_otx(data):
+    """One page of /pulses/subscribed: IPv4/IPv6 indicators of every pulse."""
+    for pulse in json.loads(data).get("results", []):
+        for ind in pulse.get("indicators", []):
+            if ind.get("type") in ("IPv4", "IPv6") and ind.get("is_active", 1):
+                yield to_net(ind.get("indicator"))
+
+
+PARSERS = {"plain": parse_plain, "dshield": parse_dshield, "threatfox": parse_threatfox,
+           "urlhaus": parse_urlhaus, "otx": parse_otx}
 
 
 def blockable(net, excludes):
@@ -326,10 +404,30 @@ def write_cache(cfg, key, nets, stamp):
     return nets
 
 
-def download(feed, url):
-    # No retries for quota-limited feeds: abuse.ch counts partial downloads too.
-    attempts = 1 if feed.get("recent_url") else 3
-    raw = {n for n in PARSERS[feed["format"]](fetch(url, attempts)) if n is not None}
+def feed_values(cfg):
+    since = datetime.now(timezone.utc) - timedelta(days=int(cfg.get("otx_days") or 30))
+    vals = {k: str(cfg.get(k) or "") for k in SECRETS}
+    vals["abuseipdb_confidence"] = str(cfg.get("abuseipdb_confidence") or 90)
+    vals["otx_since"] = since.strftime("%Y-%m-%dT%H:%M:%S")
+    return vals
+
+
+def download(feed, url, cfg):
+    # No retries for quota-limited feeds: partial downloads count against the quota.
+    attempts = 1 if feed.get("quota") else 3
+    vals = feed_values(cfg)
+    headers = {k: v.format_map(vals) for k, v in feed.get("headers", {}).items()}
+    parse = PARSERS[feed["format"]]
+    raw = set()
+    if feed["format"] == "otx":
+        pages = 0
+        while url and pages < 40:          # OTX pages through subscribed pulses
+            data = fetch(url, attempts, headers)
+            raw |= {n for n in parse(data) if n is not None}
+            url = json.loads(data).get("next")
+            pages += 1
+    else:
+        raw = {n for n in parse(fetch(url, attempts, headers)) if n is not None}
     if not raw:
         raise ValueError("feed returned no entries")
     return raw
@@ -338,7 +436,7 @@ def download(feed, url):
 def get_feed(cfg, key, feed, now, force):
     """Return (nets, status, fetched) using the cache to respect each source's
     download limits; raises if there is neither fresh data nor a cached copy."""
-    fill = lambda u: u.format(abusech_auth_key=cfg.get("abusech_auth_key", ""))
+    fill = lambda u: u.format_map(feed_values(cfg))
     stamp, cached = read_cache(cfg, key)
     min_hours = feed.get("min_hours", 1)
     if feed.get("recent_url"):
@@ -351,18 +449,25 @@ def get_feed(cfg, key, feed, now, force):
         full_stamp, full = read_cache(cfg, full_key)
         if full is None or age_hours(full_stamp) >= feed.get("full_hours", 24):
             try:
-                full = write_cache(cfg, full_key, download(feed, fill(feed["url"])), now)
+                full = write_cache(cfg, full_key, download(feed, fill(feed["url"]), cfg), now)
                 return write_cache(cfg, key, full, now), "ok (full export)", now
             except Exception as e:
                 if full is None and cached is None:
                     log(f"[warn] {key}: full export failed ({e}); trying the recent export")
                 elif full is None:
                     raise
-        recent = download(feed, fill(feed["recent_url"]))
+        recent = download(feed, fill(feed["recent_url"]), cfg)
         base = set(cached or []) | set(full or [])
         return write_cache(cfg, key, base | recent, now), "ok (recent export merged)", now
 
-    return write_cache(cfg, key, download(feed, fill(feed["url"])), now), "ok", now
+    return write_cache(cfg, key, download(feed, fill(feed["url"]), cfg), now), "ok", now
+
+
+def mask(cfg, text):
+    for k in SECRETS:
+        if cfg.get(k):
+            text = text.replace(str(cfg[k]), f"<{k}>")
+    return text
 
 
 def fmt_net(n):
@@ -381,15 +486,17 @@ def cmd_generate(args):
     for key, feed in feeds.items():
         if not feed["enabled"]:
             continue
-        if feed.get("needs_key") and not cfg.get("abusech_auth_key"):
-            log(f"[skip] {key}: no abusech_auth_key in config (free key: https://auth.abuse.ch/)")
-            report[key] = {"status": "skipped (no Auth-Key)"}
+        need = feed.get("needs")
+        if need and not cfg.get(need):
+            hint = feed.get("signup", "free key: https://auth.abuse.ch/")
+            log(f"[skip] {key}: {need} not set ({hint})")
+            report[key] = {"status": f"skipped ({need} not set)"}
             continue
         try:
             nets, status, fetched = get_feed(cfg, key, feed, now, args.force)
         except Exception as e:
             failures += 1
-            msg = str(e).replace(cfg.get("abusech_auth_key") or "\0", "<key>")
+            msg = mask(cfg, str(e))
             fetched, nets = read_cache(cfg, key)
             if nets is None:
                 log(f"[fail] {key}: {type(e).__name__}: {msg} (no cached copy, feed left out)")
@@ -499,6 +606,9 @@ def cmd_check(args):
     excluded = [e for e in cfg.get("exclude", []) if to_net(e) and ip in to_net(e)]
     if excluded:
         log(f"{ip}: excluded by config ({', '.join(excluded)}) - never in the block list")
+    elif not blockable(ipaddress.ip_network(ip), []):
+        log(f"{ip}: private/reserved address - never in the block list")
+        excluded = ["private"]
     log(f"{ip}: " + ("listed by " + ", ".join(hits) if hits else "not on any cached feed"))
     return 3 if hits and not excluded else 0
 
